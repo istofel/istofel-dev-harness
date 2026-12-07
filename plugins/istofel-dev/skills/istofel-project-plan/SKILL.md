@@ -62,6 +62,10 @@ Aplicar em todos os documentos:
 16. → Informar que o processo está completo
 ```
 
+**Retomada (Claude Code):** ao iniciar, verificar `docs/`. Se `mvp-scope.md`, `prd.md` ou `spec.md`
+já existem, eles contam como aprovados: retomar na primeira etapa ausente, lendo os anteriores do
+disco. Não refazer etapas nem repetir perguntas já respondidas neles.
+
 ---
 
 ## Gatilho de Perguntas
@@ -182,6 +186,10 @@ do documento como arquivo Markdown. Seguir este comportamento:
 **Se estiver no Claude Code (plugin istofel-dev, dentro de um repositório):**
 - Salvar `mvp-scope.md`, `prd.md` e `spec.md` em `docs/` e o `CLAUDE.md` na raiz do projeto
 - Não usar `/mnt/user-data/outputs` nem `present_files`
+- Junto com a pergunta de continuação, orientar: *"Para poupar contexto, rode `/clear` e peça
+  'continue o istofel-project-plan'. Eu retomo a partir de `docs/`."* Obrigatório com modelos
+  locais ou janelas pequenas: cada etapa em uma conversa limpa evita o efeito bola de neve da
+  compactação
 
 **Se `create_file` + `present_files` NÃO estiver disponível (Claude.ai padrão):**
 - Informar ao usuário que o download direto não está disponível no ambiente atual

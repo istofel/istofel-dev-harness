@@ -116,6 +116,11 @@ Escolher o modo pelo pedido: **Configurar** (padrão quando não existe `.harnes
   define a tarefa no terminal: `python3 .harness/harness.py scope "src/auth/**" "tests/auth/**"`
   (`scope --clear` encerra). Dentro da tarefa: no máximo 5 arquivos alterados e 200 linhas por
   escrita (`step` no `.harness/config.json`; `0` desliga cada limite).
+- **Uma conversa por passo (trava de contexto):** concluído o passo, encerrar sem perguntar
+  "deseja prosseguir?" e orientar `/clear` → próximo `scope` → "Implemente apenas o Passo N".
+  O hook barra um "sim"/"continue" depois de um passo verificado e qualquer pedido feito após o
+  escopo mudar na mesma conversa, até o usuário rodar `/clear`
+  (`step.require_clear_between_tasks`).
 - **Ao ser bloqueado pela trava de passo:** não contornar. Sem escopo → perguntar ao usuário qual
   passo da SPEC fazer e sugerir o comando `scope` exato. Escrita grande → criar o arquivo com até
   200 linhas e completar com Edit, em partes. Orçamento esgotado → parar, rodar a verificação e

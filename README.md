@@ -26,11 +26,13 @@ declarar sucesso com testes falhando, apagar o que não deve nem "consertar" tes
 4. **Um passo por vez:** o agente só edita depois que você define a tarefa (`scope`), e só os
    arquivos dela. Por tarefa, no máximo 5 arquivos alterados e 200 linhas por escrita, o que evita
    arquivos truncados e turnos gigantes.
-5. Ao encerrar, os testes rodam sozinhos. Se falharem, o agente é obrigado a continuar.
-6. Se o mesmo erro se repetir 2 vezes, ou após 4 tentativas, o agente para, mostra o erro e espera você.
-7. **Aprende com os erros:** quando uma verificação falha e depois passa, a evidência vai para
+5. **Uma conversa por passo:** depois de um passo verificado, responder só "sim" é barrado até você
+   rodar `/clear`. Isso evita o efeito bola de neve da compactação em janelas pequenas.
+6. Ao encerrar, os testes rodam sozinhos. Se falharem, o agente é obrigado a continuar.
+7. Se o mesmo erro se repetir 2 vezes, ou após 4 tentativas, o agente para, mostra o erro e espera você.
+8. **Aprende com os erros:** quando uma verificação falha e depois passa, a evidência vai para
    `docs/lessons.md`, o agente escreve a lição e as lições recentes entram nas próximas sessões.
-8. O GitHub Actions repete a verificação fora da máquina do agente.
+9. O GitHub Actions repete a verificação fora da máquina do agente.
 
 **Contexto enxuto:** o `CLAUDE.md` e o `HARNESS.md` são lidos em toda sessão, então só contêm o que
 o agente não consegue descobrir no código. Nada de árvore de diretórios, stack ou comandos padrão,
@@ -86,7 +88,7 @@ Confira com `claude plugin list`. O item `istofel-dev@istofel` deve aparecer com
    python .harness/harness.py scope "src/modulo/**" "tests/modulo/**"
    ```
    Depois peça ao agente: *"Implemente apenas o Passo N da SPEC e pare no checkpoint."*
-   Nunca peça só "inicie a codificação".
+   Nunca peça só "inicie a codificação". Ao terminar o passo: `/clear` e repita para o próximo.
 6. **Antes de entregar,** peça: *"faça uma revisão independente"*.
 7. **De tempos em tempos,** rode o `audit`. Quando ele apontar uma falha recorrente em
    `docs/lessons.md`, transforme a lição numa linha `NUNCA` do `CLAUDE.md`.
@@ -107,7 +109,22 @@ No Windows use `python`; no Linux e macOS, `python3`.
 Os comandos `approve-tests`, `scope` e `reset` são só seus: o agente é bloqueado se tentar usá-los.
 
 **Ajustar a trava de passo:** os limites ficam em `step`, no `.harness/config.json`
-(`require_scope`, `max_files_per_task`, `max_lines_per_write`). O valor `0` desliga um limite.
+(`require_scope`, `max_files_per_task`, `max_lines_per_write`, `require_clear_between_tasks`).
+O valor `0` (ou `false`) desliga um limite.
+
+### Modelos locais (llama.cpp, Ollama) com janela pequena
+
+Defina estas variáveis no ambiente que abre o Claude Code:
+
+| Variável | Valor sugerido | Por quê |
+|---|---|---|
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | a janela real (ex.: `32768`) | o Claude Code não conhece o modelo local |
+| `DISABLE_AUTO_COMPACT` | `1` | contexto cheio vira erro → `/clear`, sem bola de neve |
+| `MAX_THINKING_TOKENS` | `1024` a `2048` | igual ao `reasoning-budget` do servidor |
+| `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS` | `6000` a `12000` | o padrão (25000) lota uma janela de 32k |
+
+No planejamento, o `istofel-project-plan` retoma a partir de `docs/`: depois de cada documento,
+rode `/clear` e peça *"continue o istofel-project-plan"*.
 
 **Editar o contrato:** o `HARNESS.md` é protegido. Para alterá-lo com ajuda do agente, abra uma
 sessão sem as travas:

@@ -9,6 +9,7 @@
 | Sem comandos destrutivos | Guard (rm -rf, push --force, reset --hard, clean -f, sudo, --no-verify, curl\|sh) + deny no settings | hook + settings |
 | Dependências só com aprovação | Guard retorna `ask` para instalar pacotes ou editar manifestos | hook |
 | Um passo por vez | Sem escopo, edição bloqueada; com escopo, só os arquivos da tarefa (Edit/Write e escritas via Bash) | hook + `.harness/scope.txt` (só o usuário define) |
+| Uma conversa por passo | Após passo verificado, "sim/continue" é barrado; escopo novo na mesma conversa é barrado; `/clear` libera | hooks `UserPromptSubmit` + `SessionStart` + `Stop` |
 | Passo pequeno | Máx. 5 arquivos alterados por tarefa (contados pelo Git desde o `scope`) e 200 linhas por escrita | hook (`step` no config) |
 | Verificação fora da máquina do agente | GitHub Actions roda `harness.py verify --ci` | `.github/workflows/harness.yml` |
 | Contrato lido em toda sessão | `@HARNESS.md` no CLAUDE.md (bloco de 2 linhas) + resumo injetado no `SessionStart` | init + hook |
