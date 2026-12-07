@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 HARNESS_DIR = ".harness"
 CONFIG_FILE = "config.json"
 BASELINE_FILE = "baseline.json"
@@ -53,7 +53,8 @@ DEFAULT_CONFIG = {
     "allow_writes_outside_project": False,
     "lessons": {"enabled": True, "file": "docs/lessons.md", "inject_last": 5},
     # trava de passo: uma tarefa pequena por vez (alinhada à SPEC: ≤5 arquivos, ≤200 linhas)
-    "step": {"require_scope": True, "max_lines_per_write": 200, "max_files_per_task": 5},
+    "step": {"require_scope": True, "max_lines_per_write": 200, "max_files_per_task": 5,
+             "require_clear_between_tasks": True},
 }
 
 LESSON_PENDING = "(pendente)"
@@ -319,6 +320,21 @@ def step_violation(root: Path, cfg: dict, rel: str) -> str | None:
                         f"(limite {limit}). O passo está grande demais: pare, rode a verificação e "
                         "peça ao usuário para dividir a tarefa ou definir o próximo escopo.")
     return None
+
+
+# ponytail: heurística de "continuar" só para respostas curtas; pedidos reais passam
+CONTINUE_RX = re.compile(
+    r"^\s*(sim|s|ok|okay|pode|pode sim|pode seguir|pode continuar|continue|continua|continuar|"
+    r"prossiga|prosseguir|siga|segue|seguir|vai|manda|bora|pr[oó]ximo|pr[oó]ximo passo|"
+    r"pr[oó]xima etapa|yes|y|go|next)[\s.!]*$", re.I)
+
+
+def scope_at(root: Path) -> str | None:
+    return (_read_json(root / HARNESS_DIR / STATE_DIR / SCOPE_META, {}) or {}).get("at")
+
+
+def new_session(root: Path, sid) -> dict:
+    return {"id": sid, "scope_at": scope_at(root), "prompts": 0, "verified": False}
 
 
 def _write_lines(tool: str, tin: dict) -> int:
@@ -912,6 +928,11 @@ def hook_stop() -> int:
         if recovered:
             rel = append_lesson_stub(root, cfg, fail_log.get("check", "?"),
                                      fail_log.get("count", 1), fail_log.get("evidence", "?"))
+        stp = cfg["step"]
+        sess = st.get("session") or {}
+        if stp["require_clear_between_tasks"] and sess.get("id") in (None, data.get("session_id")):
+            sess["verified"] = True
+            st["session"] = sess
         if rel:
             st["lesson_requested"] = True
             save_state(root, st)
@@ -922,7 +943,9 @@ def hook_stop() -> int:
                 "regra). Não altere a evidência. Depois, encerre normalmente.")})
             return 0
         save_state(root, st)
-        _emit({"systemMessage": f"✅ Harness: verificação aprovada ({names})."})
+        tip = (" Próximo passo: /clear → harness.py scope \"…\" → \"Implemente apenas o Passo N\"."
+               if cfg["step"]["require_clear_between_tasks"] else "")
+        _emit({"systemMessage": f"✅ Harness: verificação aprovada ({names}).{tip}"})
         return 0
 
     failed = res["failed"]
@@ -980,7 +1003,14 @@ def hook_session() -> int:
     st = load_state(root)
     if st["reference_fp"] is None and not st["failing"]:
         st["reference_fp"] = fingerprint(root)
-        save_state(root, st)
+    source = data.get("source", "startup")
+    sess = st.get("session") or {}
+    if source in ("startup", "clear") or not sess:
+        st["session"] = new_session(root, data.get("session_id"))
+    else:  # resume / compact: mesma conversa, mantém o histórico da trava
+        sess["id"] = data.get("session_id", sess.get("id"))
+        st["session"] = sess
+    save_state(root, st)
     cmds = "; ".join(f"{v['name']}: `{v['cmd']}`" for v in cfg["verify"]) or "(nenhum)"
     scope = read_scope(root)
     lines = [
@@ -1004,6 +1034,12 @@ def hook_session() -> int:
            f"{stp['max_lines_per_write']} linhas por escrita" if stp["max_lines_per_write"] else ""]
     if any(lim):
         lines.append("- Um passo por vez: " + " · ".join(x for x in lim if x) + ".")
+    if stp["require_clear_between_tasks"]:
+        lines.append("- Ao concluir o passo (verificação aprovada), encerre. Não pergunte \"deseja "
+                     "prosseguir?\": diga ao usuário para rodar /clear, definir o próximo `scope` e "
+                     "pedir o próximo passo. Uma conversa por passo.")
+    if source == "compact":
+        lines.append("- O CONTEXTO FOI COMPACTADO: conclua só o passo atual e peça /clear ao usuário.")
     n = int((cfg.get("lessons") or {}).get("inject_last", 5))
     done = [x for x in read_lessons(root, cfg) if not x["pending"]][-n:] if n > 0 else []
     if done:
@@ -1027,6 +1063,10 @@ def hook_prompt() -> int:
     if root is None:
         return 0
     st = load_state(root)
+    try:
+        cfg = load_config(root)
+    except ConfigError:
+        cfg = None
     if st["escalated"]:
         st.update({"escalated": False, "escalation_notified": False, "attempts": 0,
                    "same_error_count": 0})
@@ -1035,6 +1075,32 @@ def hook_prompt() -> int:
                                       "additionalContext": "Harness: escalação encerrada pelo "
                                       "usuário. Siga a instrução dele; a verificação continua "
                                       "obrigatória ao encerrar."}})
+        return 0
+    if cfg is None or not cfg["step"]["require_clear_between_tasks"]:
+        return 0
+    sid = data.get("session_id")
+    sess = st.get("session") or {}
+    if not sess or (sid and sess.get("id") not in (None, sid)):
+        sess = new_session(root, sid)
+    prompt = str(data.get("prompt", ""))
+    block = None
+    if sess["prompts"] > 0 and scope_at(root) not in (None, sess.get("scope_at")):
+        block = ("🧹 Harness: o escopo mudou (nova tarefa) nesta mesma conversa. Rode /clear e "
+                 "repita o pedido. Uma conversa por passo evita o efeito bola de neve do contexto.")
+    elif sess.get("verified") and len(prompt) <= 40 and CONTINUE_RX.match(prompt):
+        block = ("🧹 Harness: o passo anterior já foi verificado nesta conversa. Rode /clear, "
+                 "defina o próximo escopo (harness.py scope \"…\") e peça: \"Implemente apenas o "
+                 "Passo N\". Para ajustes no mesmo passo, descreva o ajuste.")
+    if block:
+        st["session"] = sess
+        save_state(root, st)
+        _emit({"decision": "block", "reason": block})
+        return 0
+    if sess["prompts"] == 0:
+        sess["scope_at"] = scope_at(root)
+    sess["prompts"] += 1
+    st["session"] = sess
+    save_state(root, st)
     return 0
 
 
