@@ -23,11 +23,14 @@ declarar sucesso com testes falhando, apagar o que não deve nem "consertar" tes
 1. Comandos destrutivos (`rm -rf`, `git push --force`, `git reset --hard`, `sudo`) são bloqueados.
 2. Testes existentes não podem ser alterados nem apagados. Testes novos são permitidos.
 3. Instalar dependências exige a sua aprovação.
-4. Ao encerrar, os testes rodam sozinhos. Se falharem, o agente é obrigado a continuar.
-5. Se o mesmo erro se repetir 2 vezes, ou após 4 tentativas, o agente para, mostra o erro e espera você.
-6. **Aprende com os erros:** quando uma verificação falha e depois passa, a evidência vai para
+4. **Um passo por vez:** o agente só edita depois que você define a tarefa (`scope`), e só os
+   arquivos dela. Por tarefa, no máximo 5 arquivos alterados e 200 linhas por escrita, o que evita
+   arquivos truncados e turnos gigantes.
+5. Ao encerrar, os testes rodam sozinhos. Se falharem, o agente é obrigado a continuar.
+6. Se o mesmo erro se repetir 2 vezes, ou após 4 tentativas, o agente para, mostra o erro e espera você.
+7. **Aprende com os erros:** quando uma verificação falha e depois passa, a evidência vai para
    `docs/lessons.md`, o agente escreve a lição e as lições recentes entram nas próximas sessões.
-7. O GitHub Actions repete a verificação fora da máquina do agente.
+8. O GitHub Actions repete a verificação fora da máquina do agente.
 
 **Contexto enxuto:** o `CLAUDE.md` e o `HARNESS.md` são lidos em toda sessão, então só contêm o que
 o agente não consegue descobrir no código. Nada de árvore de diretórios, stack ou comandos padrão,
@@ -77,9 +80,15 @@ Confira com `claude plugin list`. O item `istofel-dev@istofel` deve aparecer com
    git add HARNESS.md CLAUDE.md .harness .claude/settings.json .github docs
    git commit -m "harness"
    ```
-4. **Reiniciar o Claude Code** e trabalhar normalmente.
-5. **Antes de entregar,** peça: *"faça uma revisão independente"*.
-6. **De tempos em tempos,** rode o `audit`. Quando ele apontar uma falha recorrente em
+4. **Reiniciar o Claude Code.**
+5. **Trabalhar um passo por vez.** Para cada passo da sequência de build da SPEC:
+   ```bash
+   python .harness/harness.py scope "src/modulo/**" "tests/modulo/**"
+   ```
+   Depois peça ao agente: *"Implemente apenas o Passo N da SPEC e pare no checkpoint."*
+   Nunca peça só "inicie a codificação".
+6. **Antes de entregar,** peça: *"faça uma revisão independente"*.
+7. **De tempos em tempos,** rode o `audit`. Quando ele apontar uma falha recorrente em
    `docs/lessons.md`, transforme a lição numa linha `NUNCA` do `CLAUDE.md`.
 
 ### Comandos úteis (na raiz do projeto)
@@ -92,10 +101,13 @@ No Windows use `python`; no Linux e macOS, `python3`.
 | `python .harness/harness.py verify` | Rodar a verificação manualmente |
 | `python .harness/harness.py audit` | Auditar o harness do projeto |
 | `python .harness/harness.py approve-tests` | Aprovar testes novos, depois de revisá-los |
-| `python .harness/harness.py scope "src/auth/**"` | Limitar a tarefa a certos arquivos (`--clear` libera) |
+| `python .harness/harness.py scope "src/auth/**"` | Definir a tarefa atual e seus arquivos (`--clear` encerra) |
 | `python .harness/harness.py reset` | Zerar tentativas e escalação |
 
 Os comandos `approve-tests`, `scope` e `reset` são só seus: o agente é bloqueado se tentar usá-los.
+
+**Ajustar a trava de passo:** os limites ficam em `step`, no `.harness/config.json`
+(`require_scope`, `max_files_per_task`, `max_lines_per_write`). O valor `0` desliga um limite.
 
 **Editar o contrato:** o `HARNESS.md` é protegido. Para alterá-lo com ajuda do agente, abra uma
 sessão sem as travas:

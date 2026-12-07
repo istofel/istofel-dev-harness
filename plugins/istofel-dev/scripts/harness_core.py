@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HARNESS_DIR = ".harness"
 CONFIG_FILE = "config.json"
 BASELINE_FILE = "baseline.json"
@@ -52,6 +52,8 @@ DEFAULT_CONFIG = {
     ],
     "allow_writes_outside_project": False,
     "lessons": {"enabled": True, "file": "docs/lessons.md", "inject_last": 5},
+    # trava de passo: uma tarefa pequena por vez (alinhada à SPEC: ≤5 arquivos, ≤200 linhas)
+    "step": {"require_scope": True, "max_lines_per_write": 200, "max_files_per_task": 5},
 }
 
 LESSON_PENDING = "(pendente)"
@@ -220,6 +222,13 @@ def load_config(root: Path) -> dict:
     if isinstance(data.get("lessons"), dict):
         les.update(data["lessons"])
     cfg["lessons"] = les
+    stp = dict(DEFAULT_CONFIG["step"])
+    if isinstance(data.get("step"), dict):
+        stp.update(data["step"])
+    for k in ("max_lines_per_write", "max_files_per_task"):
+        if not isinstance(stp[k], int) or stp[k] < 0:
+            raise ConfigError(f"'step.{k}' deve ser inteiro >= 0 (0 desliga)")
+    cfg["step"] = stp
     for k in ("max_attempts", "escalate_after_same_error", "verify_timeout_seconds"):
         if not isinstance(cfg[k], int) or cfg[k] < 1:
             raise ConfigError(f"'{k}' deve ser inteiro >= 1")
@@ -259,6 +268,71 @@ def read_scope(root: Path) -> list[str]:
         if ln and not ln.startswith("#"):
             lines.append(ln)
     return lines
+
+
+SCOPE_META = "scope.json"
+
+
+def _git_lines(root: Path, *args: str) -> list[str] | None:
+    try:
+        r = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [ln for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else None
+
+
+def _changed_paths(root: Path, base: str | None) -> set[str] | None:
+    """Arquivos alterados desde `base` (commit) + não versionados. None sem Git."""
+    if not _is_git(root):
+        return None
+    diff = _git_lines(root, "diff", "--name-only", base) if base else _git_lines(root, "diff", "--name-only", "HEAD")
+    if diff is None:
+        diff = _git_lines(root, "diff", "--name-only") or []
+    new = _git_lines(root, "ls-files", "--others", "--exclude-standard") or []
+    return {norm_rel(x) for x in diff + new}
+
+
+def step_violation(root: Path, cfg: dict, rel: str) -> str | None:
+    """Trava de passo: escopo obrigatório, escopo da tarefa e orçamento de arquivos."""
+    if rel == lessons_rel(cfg):
+        return None
+    step = cfg["step"]
+    scope = read_scope(root)
+    if not scope:
+        if step["require_scope"]:
+            return ("Nenhuma tarefa definida: edição bloqueada. Trabalhe UM passo da sequência de "
+                    "build por vez. Pare agora e peça ao usuário para definir o escopo no terminal: "
+                    "python .harness/harness.py scope \"src/modulo/**\" \"tests/modulo/**\"")
+        return None
+    if not any(path_matches(p, rel) for p in scope):
+        return (f"'{rel}' está fora do escopo da tarefa ({', '.join(scope)}). Conclua só o passo "
+                "atual; para mudar de tarefa, peça ao usuário um novo escopo.")
+    limit = step["max_files_per_task"]
+    if limit:
+        meta = _read_json(root / HARNESS_DIR / STATE_DIR / SCOPE_META, {}) or {}
+        changed = _changed_paths(root, meta.get("base"))
+        if changed is not None:
+            ignore = set(meta.get("preexisting", [])) | {lessons_rel(cfg) or ""}
+            mine = {c for c in changed if c not in ignore and not c.startswith(HARNESS_DIR + "/")}
+            if rel not in mine and len(mine) >= limit:
+                return (f"Orçamento da tarefa esgotado: {len(mine)} arquivo(s) já alterados "
+                        f"(limite {limit}). O passo está grande demais: pare, rode a verificação e "
+                        "peça ao usuário para dividir a tarefa ou definir o próximo escopo.")
+    return None
+
+
+def _write_lines(tool: str, tin: dict) -> int:
+    if tool == "Write":
+        txt = tin.get("content", "") or ""
+    elif tool == "Edit":
+        txt = tin.get("new_string", "") or ""
+    elif tool == "MultiEdit":
+        txt = "\n".join((e or {}).get("new_string", "") or "" for e in tin.get("edits", []) or [])
+    elif tool == "NotebookEdit":
+        txt = tin.get("new_source", "") or ""
+    else:
+        return 0
+    return txt.count("\n") + (1 if txt and not txt.endswith("\n") else 0)
 
 
 def rel_to_root(root: Path, path_str: str, cwd: str | None = None) -> str | None:
@@ -670,6 +744,15 @@ def analyze_bash(command: str, cfg: dict, root: Path, cwd: str | None, escalated
                                 "Testes existentes e arquivos do harness não podem ser alterados. "
                                 "Para criar um teste NOVO, use a ferramenta Write.")
 
+        for t in targets:
+            p = _arg_path(t)
+            rel = rel_to_root(root, p or ".", cwd)
+            if rel is None or rel == "":
+                continue
+            why = step_violation(root, cfg, rel)
+            if why:
+                return "deny", why
+
         if escalated and (targets or prog in MUTATING_ANY_ARG | MUTATING_DEST | {"mv", "tee"}):
             return "deny", ("Escalação ativa: edição autônoma pausada. Mostre o log, proponha a "
                             "correção e aguarde a confirmação do usuário.")
@@ -761,10 +844,16 @@ def hook_guard() -> int:
                                      "Corrija o código, não o teste. Testes novos são permitidos "
                                      "em arquivos novos.")
                     return 0
-            scope = read_scope(root)
-            if scope and rel != lessons_rel(cfg) and not any(path_matches(p, rel) for p in scope):
-                _pretool("deny", f"'{rel}' está fora do escopo da tarefa (.harness/scope.txt: "
-                                 f"{', '.join(scope)}).")
+            why = step_violation(root, cfg, rel)
+            if why:
+                _pretool("deny", why)
+                return 0
+            max_lines = cfg["step"]["max_lines_per_write"]
+            n = _write_lines(tool, tin)
+            if max_lines and n > max_lines:
+                _pretool("deny", f"Escrita grande demais: {n} linhas (limite {max_lines}). Arquivos "
+                                 "longos truncam. Escreva em partes: crie o arquivo com até "
+                                 f"{max_lines} linhas e complete com Edit, uma parte por vez.")
                 return 0
             if any(path_matches(p, rel) for p in cfg["dependency_files"]):
                 _pretool("ask", f"'{rel}' define dependências: requer aprovação do usuário.")
@@ -905,8 +994,16 @@ def hook_session() -> int:
         f"- Escalação: {cfg['escalate_after_same_error']} falhas iguais ou "
         f"{cfg['max_attempts']} tentativas → pare, mostre o log, proponha a correção e aguarde.",
     ]
+    stp = cfg["step"]
     if scope:
         lines.append(f"- Escopo da tarefa atual: {', '.join(scope)} (fora disso, edição bloqueada).")
+    elif stp["require_scope"]:
+        lines.append("- NENHUMA TAREFA DEFINIDA: edição bloqueada. Não comece a codar; peça ao "
+                     "usuário o passo da SPEC e o escopo (`harness.py scope`).")
+    lim = [f"{stp['max_files_per_task']} arquivos por tarefa" if stp["max_files_per_task"] else "",
+           f"{stp['max_lines_per_write']} linhas por escrita" if stp["max_lines_per_write"] else ""]
+    if any(lim):
+        lines.append("- Um passo por vez: " + " · ".join(x for x in lim if x) + ".")
     n = int((cfg.get("lessons") or {}).get("inject_last", 5))
     done = [x for x in read_lessons(root, cfg) if not x["pending"]][-n:] if n > 0 else []
     if done:
@@ -1164,7 +1261,7 @@ def cmd_init(a) -> int:
         print("AVISO: nenhum comando de verificação detectado. Informe com --verify 'nome=comando'.")
     hd.mkdir(parents=True, exist_ok=True)
     _write_json(cfg_path, cfg)
-    (hd / ".gitignore").write_text("state/\n", encoding="utf-8")
+    (hd / ".gitignore").write_text("state/\nscope.txt\n", encoding="utf-8")
     shutil.copyfile(Path(__file__).resolve(), hd / "harness.py")
     _write_json(hd / BASELINE_FILE, compute_baseline(root, cfg))
 
@@ -1205,6 +1302,8 @@ def cmd_init(a) -> int:
     print(f"Verificação: {', '.join(v['cmd'] for v in verify) or '(nenhuma)'}")
     print(f"Testes protegidos ({a.tests_mode}): {', '.join(test_paths)} "
           f"— {len(_read_json(hd / BASELINE_FILE)['files'])} arquivo(s) na baseline")
+    print(f"Antes de cada passo da SPEC, defina a tarefa: {PY_CMD} .harness/harness.py scope "
+          '"src/modulo/**" "tests/modulo/**"')
     return 0
 
 
@@ -1423,12 +1522,20 @@ def cmd_scope(a) -> int:
     root = _root_or_die(a)
     p = root / HARNESS_DIR / SCOPE_FILE
     if a.clear or not a.patterns:
-        if p.exists():
-            p.unlink()
+        for f in (p, root / HARNESS_DIR / STATE_DIR / SCOPE_META):
+            if f.exists():
+                f.unlink()
         print("Escopo da tarefa liberado.")
         return 0
     p.write_text("\n".join(a.patterns) + "\n", encoding="utf-8")
-    print(f"Escopo da tarefa: {', '.join(a.patterns)}")
+    head = (_git_lines(root, "rev-parse", "HEAD") or [None])[0]
+    pre = sorted(_changed_paths(root, head) or [])
+    _write_json(root / HARNESS_DIR / STATE_DIR / SCOPE_META,
+                {"base": head, "preexisting": pre, "at": _now()})
+    cfg = load_config(root)
+    lim = cfg["step"]["max_files_per_task"]
+    print(f"Escopo da tarefa: {', '.join(a.patterns)}"
+          + (f" · até {lim} arquivo(s)" if lim else ""))
     return 0
 
 

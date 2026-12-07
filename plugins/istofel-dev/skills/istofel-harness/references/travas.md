@@ -8,7 +8,8 @@
 | Arquivos do harness protegidos | Guard + `permissions.deny Edit(...)` + sandbox `denyWrite` | hook + `.claude/settings.json` |
 | Sem comandos destrutivos | Guard (rm -rf, push --force, reset --hard, clean -f, sudo, --no-verify, curl\|sh) + deny no settings | hook + settings |
 | Dependências só com aprovação | Guard retorna `ask` para instalar pacotes ou editar manifestos | hook |
-| Escopo por tarefa | `.harness/scope.txt` (definido pelo usuário) limita Edit/Write | hook |
+| Um passo por vez | Sem escopo, edição bloqueada; com escopo, só os arquivos da tarefa (Edit/Write e escritas via Bash) | hook + `.harness/scope.txt` (só o usuário define) |
+| Passo pequeno | Máx. 5 arquivos alterados por tarefa (contados pelo Git desde o `scope`) e 200 linhas por escrita | hook (`step` no config) |
 | Verificação fora da máquina do agente | GitHub Actions roda `harness.py verify --ci` | `.github/workflows/harness.yml` |
 | Contrato lido em toda sessão | `@HARNESS.md` no CLAUDE.md (bloco de 2 linhas) + resumo injetado no `SessionStart` | init + hook |
 | Aprender com falhas | Falhou e depois passou → hook grava a evidência em `docs/lessons.md` e pede 1 lição; as últimas são injetadas no `SessionStart`; recorrentes viram `NUNCA` no CLAUDE.md | hook `Stop` + `SessionStart` + `audit` |
@@ -27,3 +28,5 @@
 - `HARNESS_DISABLE=1` desliga os hooks na sessão: uso exclusivo do usuário para manutenção.
 - A lição é escrita pelo agente; o hook só garante a evidência e pede uma vez (sem loop).
   A qualidade da lição depende de revisão humana ao promovê-la ao CLAUDE.md.
+- O orçamento de arquivos depende do Git; sem Git, só o escopo e o limite de linhas valem.
+- O limite de linhas por escrita mede o texto novo (Write, Edit, MultiEdit), não o tamanho final do arquivo.

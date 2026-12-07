@@ -87,6 +87,9 @@ Escolher o modo pelo pedido: **Configurar** (padrão quando não existe `.harnes
    Operar) e sugerir o commit:
    `git add HARNESS.md CLAUDE.md .harness .claude/settings.json .github && git commit -m "harness"`.
    Avisar: reiniciar a sessão do Claude Code para carregar permissões e sandbox.
+   Explicar a **trava de passo**: sem escopo definido, a edição fica bloqueada. Antes de cada passo
+   da sequência de build, o usuário roda `harness.py scope` com os arquivos daquele passo e pede
+   "implemente apenas o Passo N". Sugerir o escopo do primeiro passo com base na SPEC.
 
 ---
 
@@ -109,8 +112,14 @@ Escolher o modo pelo pedido: **Configurar** (padrão quando não existe `.harnes
 - **Como funciona a trava de encerramento:** ao terminar, o hook roda os comandos do contrato;
   falhou → o agente é obrigado a continuar; mesmo erro 2x ou 4 tentativas → escalação (edição
   bloqueada até o usuário responder).
-- **Restringir uma tarefa a arquivos específicos (usuário, no terminal):**
-  `python3 .harness/harness.py scope "src/auth/**" "tests/auth/**"` · liberar: `scope --clear`
+- **Trava de passo (uma tarefa pequena por vez):** sem escopo, a edição fica bloqueada. O usuário
+  define a tarefa no terminal: `python3 .harness/harness.py scope "src/auth/**" "tests/auth/**"`
+  (`scope --clear` encerra). Dentro da tarefa: no máximo 5 arquivos alterados e 200 linhas por
+  escrita (`step` no `.harness/config.json`; `0` desliga cada limite).
+- **Ao ser bloqueado pela trava de passo:** não contornar. Sem escopo → perguntar ao usuário qual
+  passo da SPEC fazer e sugerir o comando `scope` exato. Escrita grande → criar o arquivo com até
+  200 linhas e completar com Edit, em partes. Orçamento esgotado → parar, rodar a verificação e
+  sugerir dividir o passo ou o próximo escopo.
 - **Aprovar testes novos após revisá-los (usuário):** `python3 .harness/harness.py approve-tests`
 - **Ver estado:** `python3 .harness/harness.py status`
 - **Destravar após escalação:** basta o usuário responder no chat; ou `harness.py reset`.
