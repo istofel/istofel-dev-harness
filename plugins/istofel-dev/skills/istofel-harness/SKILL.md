@@ -123,6 +123,11 @@ Escolher o modo pelo pedido: **Configurar** (padrão quando não existe `.harnes
   O hook barra um "sim"/"continue" depois de um passo verificado e qualquer pedido feito após o
   escopo mudar na mesma conversa, até o usuário rodar `/clear`
   (`step.require_clear_between_tasks`).
+- **Retomada:** depois de um `/clear`, o bloco "RETOMADA" do início da sessão traz o estado real
+  da tarefa. Conferir os arquivos citados antes de agir e seguir a nota do handoff, se houver.
+  Contexto quase cheio no meio do passo → sugerir ao usuário `/istofel-dev:handoff` e `/clear`.
+- **Pesquisa:** `harness.py condition <rótulo>` e `scope --step "Passo N"` marcam os eventos;
+  `harness.py stats --csv` exporta. `condition` é exclusivo do usuário.
 - **Checagem pós-escrita:** se o hook apontar erro de sintaxe logo após um Write/Edit, corrigir
   aquele arquivo antes de qualquer outra coisa (é sinal de arquivo truncado).
 - **Medir as travas:** `python3 .harness/harness.py stats` lista quantas vezes cada trava
