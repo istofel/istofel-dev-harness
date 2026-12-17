@@ -101,7 +101,9 @@ Escolher o modo pelo pedido: **Configurar** (padrão quando não existe `.harnes
    - contradições entre texto e `.harness/config.json` (números, comandos, caminhos);
    - etapas de verificação que dependem do julgamento do modelo;
    - limites prometidos sem trava correspondente (hook, permissão, sandbox ou CI).
-3. Entregar: tabela curta `Achado | Risco | Correção`. Arquivos protegidos (`HARNESS.md`,
+3. Se houver eventos, rodar `python3 .harness/harness.py stats` e incluir as travas mais
+   disparadas e as que nunca dispararam.
+4. Entregar: tabela curta `Achado | Risco | Correção`. Arquivos protegidos (`HARNESS.md`,
    `.harness/**`, `.claude/settings.json`) não são editáveis pelo agente: propor o texto exato
    para o usuário aplicar, ou instruir `HARNESS_DISABLE=1 claude` para uma sessão de manutenção.
 
@@ -121,6 +123,11 @@ Escolher o modo pelo pedido: **Configurar** (padrão quando não existe `.harnes
   O hook barra um "sim"/"continue" depois de um passo verificado e qualquer pedido feito após o
   escopo mudar na mesma conversa, até o usuário rodar `/clear`
   (`step.require_clear_between_tasks`).
+- **Checagem pós-escrita:** se o hook apontar erro de sintaxe logo após um Write/Edit, corrigir
+  aquele arquivo antes de qualquer outra coisa (é sinal de arquivo truncado).
+- **Medir as travas:** `python3 .harness/harness.py stats` lista quantas vezes cada trava
+  disparou e quais nunca dispararam. No Modo Auditar, usar isso para sugerir ajustes ao usuário
+  (limites que disparam demais, regras do CLAUDE.md que nunca evitaram nada).
 - **Ao ser bloqueado pela trava de passo:** não contornar. Sem escopo → perguntar ao usuário qual
   passo da SPEC fazer e sugerir o comando `scope` exato. Escrita grande → criar o arquivo com até
   200 linhas e completar com Edit, em partes. Orçamento esgotado → parar, rodar a verificação e
