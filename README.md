@@ -28,11 +28,13 @@ declarar sucesso com testes falhando, apagar o que não deve nem "consertar" tes
    arquivos truncados e turnos gigantes.
 5. **Uma conversa por passo:** depois de um passo verificado, responder só "sim" é barrado até você
    rodar `/clear`. Isso evita o efeito bola de neve da compactação em janelas pequenas.
-6. Ao encerrar, os testes rodam sozinhos. Se falharem, o agente é obrigado a continuar.
-7. Se o mesmo erro se repetir 2 vezes, ou após 4 tentativas, o agente para, mostra o erro e espera você.
-8. **Aprende com os erros:** quando uma verificação falha e depois passa, a evidência vai para
+6. **Checagem logo após escrever:** cada arquivo `.py`, `.json` ou `.js` escrito tem a sintaxe
+   checada na hora. Um arquivo truncado é apontado ao agente imediatamente, sem esperar o fim.
+7. Ao encerrar, os testes rodam sozinhos. Se falharem, o agente é obrigado a continuar.
+8. Se o mesmo erro se repetir 2 vezes, ou após 4 tentativas, o agente para, mostra o erro e espera você.
+9. **Aprende com os erros:** quando uma verificação falha e depois passa, a evidência vai para
    `docs/lessons.md`, o agente escreve a lição e as lições recentes entram nas próximas sessões.
-9. O GitHub Actions repete a verificação fora da máquina do agente.
+10. O GitHub Actions repete a verificação fora da máquina do agente.
 
 **Contexto enxuto:** o `CLAUDE.md` e o `HARNESS.md` são lidos em toda sessão, então só contêm o que
 o agente não consegue descobrir no código. Nada de árvore de diretórios, stack ou comandos padrão,
@@ -105,12 +107,17 @@ No Windows use `python`; no Linux e macOS, `python3`.
 | `python .harness/harness.py approve-tests` | Aprovar testes novos, depois de revisá-los |
 | `python .harness/harness.py scope "src/auth/**"` | Definir a tarefa atual e seus arquivos (`--clear` encerra) |
 | `python .harness/harness.py reset` | Zerar tentativas e escalação |
+| `python .harness/harness.py stats` | Ver quais travas dispararam, quantas vezes, e quais nunca dispararam |
 
 Os comandos `approve-tests`, `scope` e `reset` são só seus: o agente é bloqueado se tentar usá-los.
 
 **Ajustar a trava de passo:** os limites ficam em `step`, no `.harness/config.json`
 (`require_scope`, `max_files_per_task`, `max_lines_per_write`, `require_clear_between_tasks`).
 O valor `0` (ou `false`) desliga um limite.
+
+**Checagem pós-escrita:** fica em `postcheck` no `.harness/config.json`. Para outras linguagens,
+adicione um comando por extensão, como `"commands": {".ts": "npx tsc --noEmit {file}"}`.
+Desligue com `"enabled": false`.
 
 ### Modelos locais (llama.cpp, Ollama) com janela pequena
 

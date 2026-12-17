@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 HARNESS_DIR = ".harness"
 CONFIG_FILE = "config.json"
 BASELINE_FILE = "baseline.json"
@@ -55,7 +55,48 @@ DEFAULT_CONFIG = {
     # trava de passo: uma tarefa pequena por vez (alinhada à SPEC: ≤5 arquivos, ≤200 linhas)
     "step": {"require_scope": True, "max_lines_per_write": 200, "max_files_per_task": 5,
              "require_clear_between_tasks": True},
+    # checagem de sintaxe logo após Write/Edit (pega arquivo truncado na hora)
+    "postcheck": {"enabled": True, "timeout_seconds": 15, "commands": {}},
 }
+
+EVENTS_FILE = "events.jsonl"
+# regra → descrição (catálogo para `stats`; a ordem de RULE_MATCH importa)
+RULES = {
+    "escopo-ausente": "edição sem tarefa definida (scope)",
+    "fora-do-escopo": "arquivo fora do escopo da tarefa",
+    "orcamento-arquivos": "mais arquivos que o limite por tarefa",
+    "linhas-por-escrita": "escrita acima do limite de linhas",
+    "teste-existente": "alterar teste existente",
+    "testes-locked": "criar/alterar teste no modo locked",
+    "arquivo-protegido": "alterar arquivo protegido do harness",
+    "fora-do-projeto": "escrever fora do projeto",
+    "dependencia": "instalar/alterar dependência (aprovação)",
+    "comando-destrutivo": "comando destrutivo (rm -rf, push --force…)",
+    "exclusivo-usuario": "agente rodando comando exclusivo do usuário",
+    "escalacao-edicao": "editar durante escalação",
+    "verificacao-falhou": "verificação falhou ao encerrar",
+    "escalacao": "escalação disparada",
+    "licao": "pedido de lição após recuperação",
+    "sim-apos-passo": "\"sim\" após passo verificado sem /clear",
+    "escopo-mudou": "nova tarefa na mesma conversa",
+    "pos-escrita": "erro de sintaxe logo após escrever",
+    "config-invalida": "configuração do harness inválida",
+    "erro-interno": "erro interno do harness",
+}
+RULE_MATCH = [
+    ("erro interno", "erro-interno"), ("configuração inválida", "config-invalida"),
+    ("Operação exclusiva do usuário", "exclusivo-usuario"), ("Escalação ativa", "escalacao-edicao"),
+    ("Nenhuma tarefa definida", "escopo-ausente"), ("Orçamento da tarefa", "orcamento-arquivos"),
+    ("está fora do projeto", "fora-do-projeto"), ("fora do escopo da tarefa", "fora-do-escopo"),
+    ("Escrita grande demais", "linhas-por-escrita"), ("é um teste existente", "teste-existente"),
+    ("Testes travados", "testes-locked"), ("é protegido", "arquivo-protegido"),
+    ("script inline altera", "arquivo-protegido"), ("dependência", "dependencia"),
+    ("Bloqueado pelo harness", "comando-destrutivo"), ("ESCALAÇÃO", "escalacao"),
+    ("FALHOU", "verificacao-falhou"), ("registre a lição", "licao"),
+    ("já foi verificado", "sim-apos-passo"), ("escopo mudou", "escopo-mudou"),
+    ("Checagem pós-escrita", "pos-escrita"),
+]
+_LOG_ROOT = None  # raiz do projeto do hook atual (definida por find_project_root)
 
 LESSON_PENDING = "(pendente)"
 LESSONS_HEADER = (
@@ -111,6 +152,33 @@ def _write_json(p: Path, data) -> None:
 def _emit(obj) -> None:
     sys.stdout.write(json.dumps(obj, ensure_ascii=False))
     sys.stdout.flush()
+    try:
+        _log_event(obj)
+    except Exception:
+        pass  # log nunca derruba um hook
+
+
+def _log_event(obj) -> None:
+    if _LOG_ROOT is None:
+        return
+    hso = obj.get("hookSpecificOutput") or {}
+    if hso.get("permissionDecision"):
+        kind, reason = hso["permissionDecision"], hso.get("permissionDecisionReason", "")
+    elif obj.get("decision") == "block":
+        kind, reason = "block", obj.get("reason", "")
+    elif str(obj.get("systemMessage", "")).startswith("✅ Harness: verificação aprovada"):
+        kind, reason = "ok", ""
+    else:
+        return
+    rule = "verificacao-ok" if kind == "ok" else next(
+        (r for k, r in RULE_MATCH if k in reason), "outro")
+    p = _LOG_ROOT / HARNESS_DIR / STATE_DIR / EVENTS_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"t": _now(), "kind": kind, "rule": rule}) + "\n")
+    if p.stat().st_size > 256 * 1024:  # ponytail: rotação simples, mantém os 1000 mais recentes
+        lines = p.read_text(encoding="utf-8").splitlines()[-1000:]
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _disabled() -> bool:
@@ -194,6 +262,8 @@ def find_project_root(start: str | None = None) -> Path | None:
             continue
         for d in [c, *c.parents]:
             if (d / HARNESS_DIR / CONFIG_FILE).is_file():
+                global _LOG_ROOT
+                _LOG_ROOT = d
                 return d
     return None
 
@@ -230,6 +300,12 @@ def load_config(root: Path) -> dict:
         if not isinstance(stp[k], int) or stp[k] < 0:
             raise ConfigError(f"'step.{k}' deve ser inteiro >= 0 (0 desliga)")
     cfg["step"] = stp
+    pc = dict(DEFAULT_CONFIG["postcheck"])
+    if isinstance(data.get("postcheck"), dict):
+        pc.update(data["postcheck"])
+    if not isinstance(pc.get("commands"), dict):
+        raise ConfigError("'postcheck.commands' deve ser um objeto {\".ext\": \"comando {file}\"}")
+    cfg["postcheck"] = pc
     for k in ("max_attempts", "escalate_after_same_error", "verify_timeout_seconds"):
         if not isinstance(cfg[k], int) or cfg[k] < 1:
             raise ConfigError(f"'{k}' deve ser inteiro >= 1")
@@ -1104,6 +1180,108 @@ def hook_prompt() -> int:
     return 0
 
 
+def syntax_error(path: Path, cfg: dict) -> str | None:
+    """Erro de sintaxe do arquivo (linha + mensagem) ou None. Rápido: só o arquivo escrito."""
+    pc = cfg["postcheck"]
+    ext = path.suffix.lower()
+    custom = pc["commands"].get(ext)
+    if custom:
+        cmd = custom.replace("{file}", shlex.quote(str(path)))
+        try:
+            r = subprocess.run(cmd, shell=True, cwd=path.parent, capture_output=True, text=True,
+                               errors="replace", timeout=int(pc["timeout_seconds"]))
+        except subprocess.TimeoutExpired:
+            return None  # checagem lenta não bloqueia; a verificação final cobre
+        return _tail((r.stdout or "") + (r.stderr or ""), 8, 800) if r.returncode else None
+    try:
+        src = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if ext == ".py":
+        try:
+            compile(src, str(path), "exec", dont_inherit=True)
+        except SyntaxError as e:
+            return f"linha {e.lineno}: {e.msg}"
+        return None
+    if ext == ".json":
+        try:
+            json.loads(src)
+        except json.JSONDecodeError as e:
+            return f"linha {e.lineno}: {e.msg}"
+        return None
+    if ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
+        try:
+            r = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True,
+                               errors="replace", timeout=int(pc["timeout_seconds"]))
+        except subprocess.TimeoutExpired:
+            return None
+        if r.returncode:
+            err = [ln for ln in (r.stderr or "").splitlines() if ln.strip()]
+            loc = next((ln for ln in err if ln.startswith(str(path))), "")
+            msg = next((ln for ln in err if "Error" in ln), err[-1] if err else "erro")
+            line = loc.rsplit(":", 1)[-1] if ":" in loc else "?"
+            return f"linha {line}: {msg}"
+    return None
+
+
+def hook_postcheck() -> int:
+    data = _read_hook_input()
+    if _disabled():
+        return 0
+    root = find_project_root(data.get("cwd"))
+    if root is None:
+        return 0
+    try:
+        cfg = load_config(root)
+    except ConfigError:
+        return 0
+    if not cfg["postcheck"]["enabled"]:
+        return 0
+    fp = (data.get("tool_input") or {}).get("file_path") or ""
+    rel = rel_to_root(root, fp, data.get("cwd")) if fp else None
+    if not rel or not (root / rel).is_file():
+        return 0
+    err = syntax_error(root / rel, cfg)
+    if err:
+        _emit({"decision": "block", "reason": (
+            f"⚠️ Checagem pós-escrita: '{rel}' tem erro de sintaxe ({err}). Arquivo truncado ou "
+            "incompleto? Corrija agora, antes de seguir. Se está escrevendo em partes, complete o "
+            "arquivo na próxima escrita.")})
+    return 0
+
+
+def cmd_stats(a) -> int:
+    root = _root_or_die(a)
+    p = root / HARNESS_DIR / STATE_DIR / EVENTS_FILE
+    events = []
+    if p.is_file():
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            try:
+                events.append(json.loads(ln))
+            except json.JSONDecodeError:
+                continue
+    if not events:
+        print("Nenhum evento registrado ainda. As travas são contadas a partir da v1.4.")
+        return 0
+    count, last = {}, {}
+    for e in events:
+        r = e.get("rule", "outro")
+        count[r] = count.get(r, 0) + 1
+        last[r] = e.get("t", "")[:10]
+    print(f"Eventos: {len(events)} (desde {events[0].get('t', '')[:10]})\n")
+    print(f"{'trava':<22}{'vezes':>6}  {'última':<11}o que barrou")
+    for r in sorted((r for r in count if r != "verificacao-ok"), key=lambda r: -count[r]):
+        print(f"{r:<22}{count[r]:>6}  {last[r]:<11}{RULES.get(r, '')}")
+    ok, fail = count.get("verificacao-ok", 0), count.get("verificacao-falhou", 0)
+    if ok + fail:
+        print(f"\nVerificações ao encerrar: {ok} aprovadas · {fail} falhas "
+              f"({100 * ok // (ok + fail)}% de aprovação)")
+    never = [r for r in RULES if r not in count and r not in ("erro-interno", "config-invalida")]
+    if never:
+        print("\nNunca dispararam (revise se ainda são necessárias): " + ", ".join(never))
+    return 0
+
+
 # --------------------------------------------------------------------------- init
 
 def detect_stack(root: Path) -> dict:
@@ -1619,7 +1797,7 @@ def cmd_reset(a) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="harness", description="istofel-harness " + VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for h in ("hook-guard", "hook-stop", "hook-session", "hook-prompt"):
+    for h in ("hook-guard", "hook-stop", "hook-session", "hook-prompt", "hook-postcheck"):
         sub.add_parser(h)
     p = sub.add_parser("init", help="configura o harness no projeto")
     p.add_argument("--root", default=".")
@@ -1633,7 +1811,7 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("audit", help="audita o harness do projeto")
     p.add_argument("--root", default=".")
-    for name in ("status", "approve-tests", "reset"):
+    for name in ("status", "approve-tests", "reset", "stats"):
         p = sub.add_parser(name)
         p.add_argument("--root", default=None)
     p = sub.add_parser("verify")
@@ -1647,6 +1825,7 @@ def main(argv=None) -> int:
     table = {
         "hook-guard": lambda: hook_guard(), "hook-stop": lambda: hook_stop(),
         "hook-session": lambda: hook_session(), "hook-prompt": lambda: hook_prompt(),
+        "hook-postcheck": lambda: hook_postcheck(), "stats": lambda: cmd_stats(a),
         "init": lambda: cmd_init(a), "audit": lambda: cmd_audit(a),
         "status": lambda: cmd_status(a), "verify": lambda: cmd_verify(a),
         "approve-tests": lambda: cmd_approve(a), "scope": lambda: cmd_scope(a),
