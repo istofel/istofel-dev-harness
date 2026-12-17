@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 HARNESS_DIR = ".harness"
 CONFIG_FILE = "config.json"
 BASELINE_FILE = "baseline.json"
@@ -97,6 +97,11 @@ RULE_MATCH = [
     ("Checagem pós-escrita", "pos-escrita"),
 ]
 _LOG_ROOT = None  # raiz do projeto do hook atual (definida por find_project_root)
+_HOOK_DATA: dict = {}  # entrada do hook atual (session_id etc.)
+CONDITION_FILE = "condition.txt"   # rótulo experimental (pesquisa), em state/
+HANDOFF_REL = ".harness/state/handoff.md"
+HANDOFF_MAX_LINES = 6
+HANDOFF_MAX_CHARS = 800
 
 LESSON_PENDING = "(pendente)"
 LESSONS_HEADER = (
@@ -112,7 +117,7 @@ IGNORED_DIRS = {
     ".svelte-kit", "target", ".idea", ".vscode",
 }
 
-USER_ONLY_SUBCOMMANDS = ("init", "approve-tests", "reset", "scope")
+USER_ONLY_SUBCOMMANDS = ("init", "approve-tests", "reset", "scope", "condition", "upgrade")
 PY_CMD = "python" if os.name == "nt" else "python3"
 
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -172,10 +177,20 @@ def _log_event(obj) -> None:
         return
     rule = "verificacao-ok" if kind == "ok" else next(
         (r for k, r in RULE_MATCH if k in reason), "outro")
-    p = _LOG_ROOT / HARNESS_DIR / STATE_DIR / EVENTS_FILE
+    sd = _LOG_ROOT / HARNESS_DIR / STATE_DIR
+    sess = (_read_json(sd / STATE_FILE, {}) or {}).get("session") or {}
+    meta = _read_json(sd / SCOPE_META, {}) or {}
+    cond = sd / CONDITION_FILE
+    ev = {"t": _now(), "kind": kind, "rule": rule,
+          "session": _HOOK_DATA.get("session_id") or sess.get("id"),
+          "model": sess.get("model") or os.environ.get("ANTHROPIC_MODEL") or "",
+          "condition": cond.read_text(encoding="utf-8").strip() if cond.is_file() else "",
+          "step": meta.get("step") or "",
+          "scope": ";".join(read_scope(_LOG_ROOT))}
+    p = sd / EVENTS_FILE
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"t": _now(), "kind": kind, "rule": rule}) + "\n")
+        f.write(json.dumps(ev, ensure_ascii=False) + "\n")
     if p.stat().st_size > 256 * 1024:  # ponytail: rotação simples, mantém os 1000 mais recentes
         lines = p.read_text(encoding="utf-8").splitlines()[-1000:]
         p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -860,13 +875,14 @@ def analyze_bash(command: str, cfg: dict, root: Path, cwd: str | None, escalated
 # --------------------------------------------------------------------------- hooks
 
 def _read_hook_input() -> dict:
+    global _HOOK_DATA
     raw = sys.stdin.read()
-    if not raw.strip():
-        return {}
     try:
-        return json.loads(raw)
+        data = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
-        return {}
+        data = {}
+    _HOOK_DATA = data if isinstance(data, dict) else {}
+    return _HOOK_DATA
 
 
 def _pretool(decision: str, reason: str) -> None:
@@ -915,6 +931,15 @@ def hook_guard() -> int:
                     continue
                 _pretool("deny", f"Fora do escopo: '{fp}' está fora do projeto.")
                 return 0
+            if rel == HANDOFF_REL:
+                txt = (tin.get("content") if tool == "Write" else tin.get("new_string")) or ""
+                if tool not in ("Write", "Edit") or txt.count("\n") >= HANDOFF_MAX_LINES \
+                        or len(txt) > HANDOFF_MAX_CHARS:
+                    _pretool("deny", f"Handoff grande demais: use Write com no máximo "
+                                     f"{HANDOFF_MAX_LINES} linhas e {HANDOFF_MAX_CHARS} caracteres "
+                                     "(Por quê / Falta / Próximo comando).")
+                    return 0
+                continue  # nota de retomada: liberada mesmo fora do escopo ou em escalação
             if st["escalated"]:
                 _pretool("deny", "Escalação ativa: edição autônoma pausada. Mostre o log exato, "
                                  "proponha a correção e aguarde a confirmação do usuário.")
@@ -1082,9 +1107,12 @@ def hook_session() -> int:
     source = data.get("source", "startup")
     sess = st.get("session") or {}
     if source in ("startup", "clear") or not sess:
+        prev_model = sess.get("model")
         st["session"] = new_session(root, data.get("session_id"))
+        st["session"]["model"] = data.get("model") or prev_model  # /clear pode omitir o modelo
     else:  # resume / compact: mesma conversa, mantém o histórico da trava
         sess["id"] = data.get("session_id", sess.get("id"))
+        sess["model"] = data.get("model") or sess.get("model")
         st["session"] = sess
     save_state(root, st)
     cmds = "; ".join(f"{v['name']}: `{v['cmd']}`" for v in cfg["verify"]) or "(nenhum)"
@@ -1126,9 +1154,43 @@ def hook_session() -> int:
                      f"({(st.get('last_result') or {}).get('check', '?')}).")
     if st["escalated"]:
         lines.append("- ESCALAÇÃO ATIVA: aguarde a decisão do usuário antes de editar.")
+    if source in ("clear", "startup", "compact"):
+        lines += resume_block(root, st)
     _emit({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                   "additionalContext": "\n".join(lines)}})
     return 0
+
+
+def resume_block(root: Path, st: dict) -> list[str]:
+    """Retomada factual (gerada pelo harness, sem custo para o modelo) + nota do handoff."""
+    scope = read_scope(root)
+    hp = root / HANDOFF_REL
+    if not scope and not hp.is_file():
+        return []
+    meta = _read_json(root / HARNESS_DIR / STATE_DIR / SCOPE_META, {}) or {}
+    out = ["RETOMADA (estado real, gerado pelo harness; confira antes de agir):"]
+    if scope:
+        step = f"{meta['step']} · " if meta.get("step") else ""
+        out.append(f"  · Tarefa: {step}escopo {', '.join(scope)}")
+        changed = _changed_paths(root, meta.get("base"))
+        if changed is not None:
+            mine = sorted(c for c in changed if c not in set(meta.get("preexisting", []))
+                          and not c.startswith(HARNESS_DIR + "/"))
+            more = f" (+{len(mine) - 8})" if len(mine) > 8 else ""
+            out.append("  · Arquivos alterados na tarefa: " + (", ".join(mine[:8]) + more
+                                                               if mine else "nenhum ainda"))
+    lr = st.get("last_result") or {}
+    if st.get("failing"):
+        ev = (st.get("fail_log") or {}).get("evidence", "")
+        out.append(f"  · Última verificação: FALHOU em {lr.get('check', '?')}"
+                   + (f" — {ev}" if ev else ""))
+    elif lr.get("ok") and meta.get("at") and lr.get("at", "") >= meta["at"]:
+        out.append("  · Última verificação: aprovada nesta tarefa")
+    if hp.is_file():
+        note = hp.read_text(encoding="utf-8", errors="ignore").strip()[:HANDOFF_MAX_CHARS]
+        out.append("  · Nota da sessão anterior (handoff):")
+        out += [f"    {ln}" for ln in note.splitlines()[:HANDOFF_MAX_LINES]]
+    return out
 
 
 def hook_prompt() -> int:
@@ -1250,6 +1312,41 @@ def hook_postcheck() -> int:
     return 0
 
 
+def cmd_upgrade(a) -> int:
+    """Atualiza .claude/settings.json de projetos criados por versões anteriores."""
+    root = _root_or_die(a)
+    p = root / ".claude" / "settings.json"
+    before = (_read_json(p, {}) or {}).get("permissions", {}).get("deny", [])
+    merge_settings(root, load_config(root), sandbox=False)
+    after = (_read_json(p, {}) or {}).get("permissions", {}).get("deny", [])
+    added, removed = [r for r in after if r not in before], [r for r in before if r not in after]
+    print("settings.json atualizado." if added or removed else "settings.json já está atualizado.")
+    for label, items in (("+", added), ("-", removed)):
+        for r in items:
+            print(f"  {label} {r}")
+    print("Reinicie o Claude Code para carregar as permissões.")
+    return 0
+
+
+def cmd_condition(a) -> int:
+    root = _root_or_die(a)
+    p = root / HARNESS_DIR / STATE_DIR / CONDITION_FILE
+    if a.clear:
+        if p.exists():
+            p.unlink()
+        print("Rótulo de condição removido.")
+    elif a.label:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(a.label.strip() + "\n", encoding="utf-8")
+        print(f"Condição experimental: {a.label.strip()} (gravada em cada evento)")
+    else:
+        print(f"Condição atual: {p.read_text().strip() if p.is_file() else '(nenhuma)'}")
+    return 0
+
+
+CSV_FIELDS = ["t", "kind", "rule", "session", "model", "condition", "step", "scope"]
+
+
 def cmd_stats(a) -> int:
     root = _root_or_die(a)
     p = root / HARNESS_DIR / STATE_DIR / EVENTS_FILE
@@ -1260,6 +1357,14 @@ def cmd_stats(a) -> int:
                 events.append(json.loads(ln))
             except json.JSONDecodeError:
                 continue
+    if getattr(a, "csv", False):
+        import csv
+        w = csv.DictWriter(sys.stdout, fieldnames=CSV_FIELDS, extrasaction="ignore",
+                           lineterminator="\n")
+        w.writeheader()
+        for e in events:
+            w.writerow({k: e.get(k, "") for k in CSV_FIELDS})
+        return 0
     if not events:
         print("Nenhum evento registrado ainda. As travas são contadas a partir da v1.4.")
         return 0
@@ -1452,7 +1557,19 @@ def merge_settings(root: Path, cfg: dict, sandbox: bool) -> Path:
     perms = data.setdefault("permissions", {})
     deny = perms.setdefault("deny", [])
     ask = perms.setdefault("ask", [])
-    want_deny = [_edit_rule(x) for x in cfg["protected_paths"]]
+    want_deny = []
+    for x in cfg["protected_paths"]:
+        if norm_rel(x) == HARNESS_DIR + "/**":
+            # tudo em .harness/ menos a nota de retomada (state/handoff.md); o hook cobre o resto
+            # (Edit(/.harness/*) bloquearia subpastas no Claude Code; por isso, regras por extensão)
+            want_deny += [f"Edit(/{HARNESS_DIR}/{x})" for x in
+                          ("*.json", "*.py", "*.txt", ".gitignore", "state/*.json",
+                           "state/*.jsonl", "state/*.txt")]
+        else:
+            want_deny.append(_edit_rule(x))
+    legacy = f"Edit(/{HARNESS_DIR}/**)"  # v1.0–1.4: bloqueava também o handoff
+    if legacy in deny:
+        deny.remove(legacy)
     if cfg["tests_mode"] == "locked":
         want_deny += [_edit_rule(x) for x in cfg["test_paths"]]
     want_deny += ["Bash(rm -rf *)", "Bash(rm -fr *)", "Bash(git push --force *)",
@@ -1679,6 +1796,8 @@ def cmd_audit(a) -> int:
     deny = (st.get("permissions") or {}).get("deny", [])
     add("alto", any("rm -rf" in d for d in deny), "settings.json bloqueia rm -rf", "rode o init")
     add("alto", any(".harness" in d for d in deny), "settings.json protege .harness/", "rode o init")
+    add("médio", "Edit(/.harness/**)" not in deny, "settings.json permite a nota de handoff (v1.5)",
+        "python .harness/harness.py upgrade")
     add("médio", bool((st.get("sandbox") or {}).get("enabled")),
         "Sandbox nativo ativo (bloqueio no nível do SO)", "init --sandbox (macOS/Linux)")
     wf = root / ".github" / "workflows"
@@ -1765,6 +1884,9 @@ def cmd_approve(a) -> int:
 def cmd_scope(a) -> int:
     root = _root_or_die(a)
     p = root / HARNESS_DIR / SCOPE_FILE
+    hp = root / HANDOFF_REL
+    if hp.exists():
+        hp.unlink()  # tarefa nova (ou encerrada): handoff antigo não vale mais
     if a.clear or not a.patterns:
         for f in (p, root / HARNESS_DIR / STATE_DIR / SCOPE_META):
             if f.exists():
@@ -1775,7 +1897,7 @@ def cmd_scope(a) -> int:
     head = (_git_lines(root, "rev-parse", "HEAD") or [None])[0]
     pre = sorted(_changed_paths(root, head) or [])
     _write_json(root / HARNESS_DIR / STATE_DIR / SCOPE_META,
-                {"base": head, "preexisting": pre, "at": _now()})
+                {"base": head, "preexisting": pre, "at": _now(), "step": a.step or ""})
     cfg = load_config(root)
     lim = cfg["step"]["max_files_per_task"]
     print(f"Escopo da tarefa: {', '.join(a.patterns)}"
@@ -1811,14 +1933,22 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("audit", help="audita o harness do projeto")
     p.add_argument("--root", default=".")
-    for name in ("status", "approve-tests", "reset", "stats"):
+    for name in ("status", "approve-tests", "reset", "upgrade"):
         p = sub.add_parser(name)
         p.add_argument("--root", default=None)
+    p = sub.add_parser("stats", help="travas disparadas (--csv exporta os eventos)")
+    p.add_argument("--root", default=None)
+    p.add_argument("--csv", action="store_true")
+    p = sub.add_parser("condition", help="rótulo experimental gravado nos eventos (pesquisa)")
+    p.add_argument("label", nargs="?")
+    p.add_argument("--clear", action="store_true")
+    p.add_argument("--root", default=None)
     p = sub.add_parser("verify")
     p.add_argument("--root", default=None)
     p.add_argument("--ci", action="store_true")
     p = sub.add_parser("scope", help="restringe os arquivos editáveis na tarefa")
     p.add_argument("patterns", nargs="*")
+    p.add_argument("--step", default="", help='rótulo do passo da SPEC, ex.: "Passo 3"')
     p.add_argument("--clear", action="store_true")
     p.add_argument("--root", default=None)
     a = ap.parse_args(argv)
@@ -1826,6 +1956,7 @@ def main(argv=None) -> int:
         "hook-guard": lambda: hook_guard(), "hook-stop": lambda: hook_stop(),
         "hook-session": lambda: hook_session(), "hook-prompt": lambda: hook_prompt(),
         "hook-postcheck": lambda: hook_postcheck(), "stats": lambda: cmd_stats(a),
+        "condition": lambda: cmd_condition(a), "upgrade": lambda: cmd_upgrade(a),
         "init": lambda: cmd_init(a), "audit": lambda: cmd_audit(a),
         "status": lambda: cmd_status(a), "verify": lambda: cmd_verify(a),
         "approve-tests": lambda: cmd_approve(a), "scope": lambda: cmd_scope(a),

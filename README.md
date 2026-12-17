@@ -18,6 +18,7 @@ declarar sucesso com testes falhando, apagar o que não deve nem "consertar" tes
 | `istofel-harness` | Cria o contrato `HARNESS.md` e instala as travas no projeto |
 | Hooks automáticos | Bloqueiam ações perigosas e rodam os testes quando o agente diz "terminei" |
 | `harness-reviewer` | Revisor independente e cético, sem permissão para editar |
+| `/istofel-dev:handoff` | Nota de retomada (3 linhas) quando um passo fica pela metade |
 
 **Na prática:**
 1. Comandos destrutivos (`rm -rf`, `git push --force`, `git reset --hard`, `sudo`) são bloqueados.
@@ -34,7 +35,10 @@ declarar sucesso com testes falhando, apagar o que não deve nem "consertar" tes
 8. Se o mesmo erro se repetir 2 vezes, ou após 4 tentativas, o agente para, mostra o erro e espera você.
 9. **Aprende com os erros:** quando uma verificação falha e depois passa, a evidência vai para
    `docs/lessons.md`, o agente escreve a lição e as lições recentes entram nas próximas sessões.
-10. O GitHub Actions repete a verificação fora da máquina do agente.
+10. **Retomada sem perder o fio:** depois de um `/clear`, a sessão nova já começa sabendo a tarefa,
+    os arquivos alterados e o resultado da última verificação. Os dados vêm do estado real, não de
+    um resumo escrito pelo agente.
+11. O GitHub Actions repete a verificação fora da máquina do agente.
 
 **Contexto enxuto:** o `CLAUDE.md` e o `HARNESS.md` são lidos em toda sessão, então só contêm o que
 o agente não consegue descobrir no código. Nada de árvore de diretórios, stack ou comandos padrão,
@@ -71,7 +75,8 @@ claude plugin install istofel-dev@istofel
 
 Confira com `claude plugin list`. O item `istofel-dev@istofel` deve aparecer como *enabled*.
 
-**Atualizar:** `claude plugin marketplace update istofel`
+**Atualizar:** `claude plugin marketplace update istofel`. Em projetos configurados antes da v1.5,
+rode também `python .harness/harness.py upgrade` uma vez, para liberar a nota de handoff.
 **Remover:** `claude plugin uninstall istofel-dev@istofel`
 
 ## Como usar
@@ -92,7 +97,9 @@ Confira com `claude plugin list`. O item `istofel-dev@istofel` deve aparecer com
    Depois peça ao agente: *"Implemente apenas o Passo N da SPEC e pare no checkpoint."*
    Nunca peça só "inicie a codificação". Ao terminar o passo: `/clear` e repita para o próximo.
 6. **Antes de entregar,** peça: *"faça uma revisão independente"*.
-7. **De tempos em tempos,** rode o `audit`. Quando ele apontar uma falha recorrente em
+7. **Se o contexto encher no meio de um passo:** rode `/istofel-dev:handoff`, depois `/clear`, e
+   peça *"continue o passo atual"*.
+8. **De tempos em tempos,** rode o `audit`. Quando ele apontar uma falha recorrente em
    `docs/lessons.md`, transforme a lição numa linha `NUNCA` do `CLAUDE.md`.
 
 ### Comandos úteis (na raiz do projeto)
@@ -108,6 +115,8 @@ No Windows use `python`; no Linux e macOS, `python3`.
 | `python .harness/harness.py scope "src/auth/**"` | Definir a tarefa atual e seus arquivos (`--clear` encerra) |
 | `python .harness/harness.py reset` | Zerar tentativas e escalação |
 | `python .harness/harness.py stats` | Ver quais travas dispararam, quantas vezes, e quais nunca dispararam |
+| `python .harness/harness.py scope "src/x/**" --step "Passo 3"` | Definir a tarefa com o rótulo do passo da SPEC |
+| `python .harness/harness.py upgrade` | Atualizar as permissões de um projeto criado por versão anterior |
 
 Os comandos `approve-tests`, `scope` e `reset` são só seus: o agente é bloqueado se tentar usá-los.
 
@@ -139,6 +148,20 @@ sessão sem as travas:
 - Windows (PowerShell): `$env:HARNESS_DISABLE=1; claude`
 
 Depois feche essa sessão. No Windows, rode também `Remove-Item Env:HARNESS_DISABLE`.
+
+### Coletar dados para pesquisa
+
+Cada bloqueio e cada verificação são registrados com data, trava, sessão, modelo, passo, escopo e
+um rótulo de condição experimental que você define:
+
+```bash
+python .harness/harness.py condition B              # ex.: A = sem harness, B = CLAUDE.md enxuto, C = com harness
+python .harness/harness.py scope "src/x/**" --step "Passo 3"
+python .harness/harness.py stats --csv > eventos.csv   # para R, Python ou planilha
+```
+
+O log fica em `.harness/state/events.jsonl`, fora do Git. Com `temp > 0`, repita cada condição de
+3 a 5 vezes antes de comparar resultados.
 
 ## Limites
 

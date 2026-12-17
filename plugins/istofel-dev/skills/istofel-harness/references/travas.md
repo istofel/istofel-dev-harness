@@ -12,6 +12,7 @@
 | Uma conversa por passo | Após passo verificado, "sim/continue" é barrado; escopo novo na mesma conversa é barrado; `/clear` libera | hooks `UserPromptSubmit` + `SessionStart` + `Stop` |
 | Arquivo íntegro logo após escrever | Sintaxe do arquivo escrito checada no ato (`.py`, `.json`, `.js` ou comando por extensão); erro volta ao agente na hora | hook `PostToolUse` (`postcheck`) |
 | Medir as travas | Cada bloqueio é registrado em `.harness/state/events.jsonl`; `harness.py stats` mostra contagem e travas que nunca dispararam | todos os hooks |
+| Retomada fiel após /clear | SessionStart injeta o estado real (tarefa, arquivos alterados, última verificação) e a nota do `/istofel-dev:handoff`, apagada quando um novo `scope` é definido | hook `SessionStart` + skill `handoff` |
 | Passo pequeno | Máx. 5 arquivos alterados por tarefa (contados pelo Git desde o `scope`) e 200 linhas por escrita | hook (`step` no config) |
 | Verificação fora da máquina do agente | GitHub Actions roda `harness.py verify --ci` | `.github/workflows/harness.yml` |
 | Contrato lido em toda sessão | `@HARNESS.md` no CLAUDE.md (bloco de 2 linhas) + resumo injetado no `SessionStart` | init + hook |
