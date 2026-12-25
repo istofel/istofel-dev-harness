@@ -151,8 +151,10 @@ Depois feche essa sessão. No Windows, rode também `Remove-Item Env:HARNESS_DIS
 
 ### Coletar dados para pesquisa
 
-Cada bloqueio e cada verificação são registrados com data, trava, sessão, modelo, passo, escopo e
-um rótulo de condição experimental que você define:
+Cada bloqueio e cada verificação são registrados com data, trava, sessão, modelo, passo, escopo,
+um rótulo de condição experimental que você define e a **versão do contrato**: um hash de
+`HARNESS.md`, `CLAUDE.md` e `.harness/config.json`, mais a versão do harness. Assim dá para provar
+que execuções comparadas usaram exatamente o mesmo contrato.
 
 ```bash
 python .harness/harness.py condition B              # ex.: A = sem harness, B = CLAUDE.md enxuto, C = com harness

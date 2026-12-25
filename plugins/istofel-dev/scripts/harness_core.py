@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 HARNESS_DIR = ".harness"
 CONFIG_FILE = "config.json"
 BASELINE_FILE = "baseline.json"
@@ -163,6 +163,15 @@ def _emit(obj) -> None:
         pass  # log nunca derruba um hook
 
 
+def contract_hash(root: Path) -> str:
+    """Versão do contrato: hash dos arquivos que o definem (reprodutibilidade de experimentos)."""
+    h = hashlib.sha256()
+    for rel in (CONTRACT_FILE, "CLAUDE.md", f"{HARNESS_DIR}/{CONFIG_FILE}"):
+        f = root / rel
+        h.update(rel.encode() + b"\0" + (f.read_bytes().replace(b"\r\n", b"\n") if f.is_file() else b"") + b"\0")
+    return h.hexdigest()[:12]
+
+
 def _log_event(obj) -> None:
     if _LOG_ROOT is None:
         return
@@ -186,7 +195,8 @@ def _log_event(obj) -> None:
           "model": sess.get("model") or os.environ.get("ANTHROPIC_MODEL") or "",
           "condition": cond.read_text(encoding="utf-8").strip() if cond.is_file() else "",
           "step": meta.get("step") or "",
-          "scope": ";".join(read_scope(_LOG_ROOT))}
+          "scope": ";".join(read_scope(_LOG_ROOT)),
+          "contract": contract_hash(_LOG_ROOT), "harness": VERSION}
     p = sd / EVENTS_FILE
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a", encoding="utf-8") as f:
@@ -1344,7 +1354,8 @@ def cmd_condition(a) -> int:
     return 0
 
 
-CSV_FIELDS = ["t", "kind", "rule", "session", "model", "condition", "step", "scope"]
+CSV_FIELDS = ["t", "kind", "rule", "session", "model", "condition", "step", "scope",
+              "contract", "harness"]
 
 
 def cmd_stats(a) -> int:
@@ -1838,6 +1849,7 @@ def cmd_status(a) -> int:
     print(f"Verificação: {', '.join(v['cmd'] for v in cfg['verify']) or '(nenhuma)'}")
     print(f"Testes: {cfg['tests_mode']} · {', '.join(cfg['test_paths'])}")
     print(f"Escopo da tarefa: {', '.join(read_scope(root)) or '(livre)'}")
+    print(f"Contrato: {contract_hash(root)} (HARNESS.md + CLAUDE.md + config) · harness {VERSION}")
     print(f"Estado: {'FALHANDO' if st['failing'] else 'ok'} · tentativas {st['attempts']}/"
           f"{cfg['max_attempts']} · escalação {'ATIVA' if st['escalated'] else 'não'}")
     if st.get("last_result"):
